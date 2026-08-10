@@ -20,6 +20,11 @@ mention which document it came from.
 
 MAX_TOOL_ITERATIONS = 5
 
+# Which MCP tools each role is allowed to see. The MCP server (mcp_protocol_server.py)
+# exposes ALL 8 tools to any client that connects - the actual authorization for the
+# HR-only ones still lives in the API server, same as before. This filtering step is
+# an extra layer on top: it stops the model from even ATTEMPTING an HR-only tool as a
+# regular employee, rather than relying solely on it receiving an error back.
 EMPLOYEE_TOOL_NAMES = {
     "get_leave_balance",
     "get_leave_requests",
@@ -36,12 +41,19 @@ HR_ONLY_TOOL_NAMES = {
 
 def _mcp_tool_to_ollama_schema(mcp_tool) -> dict:
     """
-    Converts an MCP Tool object into the plain dict format Ollama's tools=
-    parameter expects. Strips 'token' and 'session_id' out of the schema
-    shown to the model - the LLM has no way to know a JWT token, and being
-    asked to supply one confuses it into abandoning proper tool-calling.
+    Converts an MCP Tool object (from mcp_session.list_tools()) into the plain
+    dict format Ollama's tools= parameter expects. FastMCP auto-generated this
+    schema from mcp_protocol_server.py's type hints and docstrings.
+
+    IMPORTANT: strips 'token' and 'session_id' out of the schema shown to the
+    model. mcp_protocol_server.py's functions need both as real parameters to
+    actually authenticate and execute - but the LLM has no way to know a JWT
+    token, and being asked to supply one confuses it into abandoning proper
+    tool-calling entirely (producing malformed JSON as plain text instead).
     agent.py injects the real values into tool_args programmatically, right
-    before calling mcp_session.call_tool().
+    before calling mcp_session.call_tool() - the model only ever needs to
+    reason about the "real" arguments a human would think about (employee_id,
+    month, year, query, etc).
     """
     raw_schema = mcp_tool.inputSchema or {"type": "object", "properties": {}}
     properties = dict(raw_schema.get("properties", {}))
@@ -68,7 +80,10 @@ def _mcp_tool_to_ollama_schema(mcp_tool) -> dict:
 
 
 def _extract_tool_result(mcp_result):
-    """Unpacks an MCP CallToolResult back into a plain Python object."""
+    """MCP tool call results come back as a list of content blocks (usually one
+    TextContent block). FastMCP serializes a Python dict return value into a JSON
+    string inside that block - this unpacks it back into a Python object so the
+    rest of the agent loop can treat it exactly like a direct-call result."""
     if getattr(mcp_result, "isError", False):
         text = mcp_result.content[0].text if mcp_result.content else "Unknown MCP tool error"
         return {"error": text}
@@ -119,7 +134,22 @@ async def run_chat(
 
     for iteration in range(MAX_TOOL_ITERATIONS):
         log_event(session_id, "agent.py", "run_chat", f"Iteration {iteration + 1}: calling LLM")
-        result = llm.chat(messages, tools=tools, session_id=session_id)
+
+        # The LLM call goes out to an external provider (Gemini/OpenAI/
+        # Anthropic/Ollama) over the network - it can fail for reasons that
+        # have nothing to do with our own code (a transient 500 from the
+        # provider's own backend, a rate limit, a timeout). Without this
+        # try/except, that raises all the way up through run_chat() into
+        # server.py's /chat endpoint as an unhandled exception, which
+        # FastAPI turns into a bare 500 with no JSON body - and browsers
+        # sometimes surface that as a generic "Failed to fetch" rather than
+        # a real error message. Catching it here turns any such failure
+        # into a clean, user-facing chat reply instead.
+        try:
+            result = llm.chat(messages, tools=tools, session_id=session_id)
+        except Exception as e:
+            log_event(session_id, "agent.py", "run_chat", f"LLM call failed: {e}", level="ERROR")
+            return "Sorry, I'm having trouble reaching the AI service right now. Please try again in a moment."
 
         if not result["tool_calls"]:
             log_event(session_id, "agent.py", "run_chat", "LLM returned final answer, no more tool calls")
