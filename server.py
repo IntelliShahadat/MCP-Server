@@ -50,9 +50,22 @@ async def lifespan(app: FastAPI):
     """
     exit_stack = AsyncExitStack()
     server_params = StdioServerParameters(
-        command=sys.executable,          # same Python interpreter/venv as this process
+        command=sys.executable,
         args=[os.path.join(THIS_DIR, "mcp_protocol_server.py")],
-        cwd=THIS_DIR,                     # so mcp_protocol_server.py finds .env correctly
+        cwd=THIS_DIR,
+        # The MCP SDK's stdio_client does NOT inherit the parent process's
+        # full environment by default - it builds a restricted, minimal one
+        # for security. Locally this was masked because mcp_protocol_server.py
+        # loads a real .env FILE from disk via load_dotenv(). On Render there
+        # is no .env file - variables are injected straight into the process
+        # environment - so the subprocess had no way to see API_SERVER_URL,
+        # GEMINI_API_KEY, JWT_SECRET_KEY, etc. at all, and every os.getenv(...)
+        # call inside it silently fell back to hardcoded defaults (hence
+        # "localhost:8000" and the connection-refused errors). Explicitly
+        # passing the parent's environment through fixes this on both
+        # platforms - locally it's a harmless no-op since load_dotenv()
+        # already supplied the same values.
+        env=dict(os.environ),
     )
 
     read_stream, write_stream = await exit_stack.enter_async_context(stdio_client(server_params))
