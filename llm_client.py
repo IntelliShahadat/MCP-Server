@@ -34,6 +34,40 @@ class LLMClient:
         raise NotImplementedError
 
 
+
+def _stringify_tool_call_arguments(messages: list[dict]) -> list[dict]:
+    """
+    OpenAI-compatible chat APIs (OpenAI, Groq, and typically Ollama too)
+    require assistant messages' tool_calls[].function.arguments to be a
+    JSON-ENCODED STRING, not a raw dict - per the OpenAI API spec. Our
+    agent.py builds this internally as a dict (the natural Python form,
+    and what Gemini's SDK actually wants instead). This returns a
+    shallow-converted COPY of the messages list with that one field
+    stringified, right before sending to an OpenAI-compatible provider -
+    without mutating the original list, since agent.py's logging and
+    internal bookkeeping still expect the dict form.
+    """
+    import json as _json
+    converted = []
+    for m in messages:
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            new_msg = dict(m)
+            new_tool_calls = []
+            for tc in m["tool_calls"]:
+                new_tc = dict(tc)
+                new_fn = dict(tc["function"])
+                args = new_fn.get("arguments")
+                if isinstance(args, dict):
+                    new_fn["arguments"] = _json.dumps(args)
+                new_tc["function"] = new_fn
+                new_tool_calls.append(new_tc)
+            new_msg["tool_calls"] = new_tool_calls
+            converted.append(new_msg)
+        else:
+            converted.append(m)
+    return converted
+
+
 # ---------------------------------------------------------------
 # Ollama (local) implementation - ready for now, needs Ollama running locally with the model(s) you want to use
 # ---------------------------------------------------------------
@@ -54,6 +88,7 @@ class OllamaClient(LLMClient): # Call Point -> 19 (Ollama client called)
        ## print("Whole Message:\n\n",messages,"\n")
        ## print("Whole Tools:\n\n",tools,"\n")
 
+        messages = _stringify_tool_call_arguments(messages)
         response = self.client.chat( model=self.chat_model, messages=messages, tools=tools or [],) # Call Point -> 21 (Calling Specified Ollama Model to pick appropriate tool among all tools)
 
        ## print("LLM Response:\n\n",response,"\n")
@@ -154,6 +189,7 @@ class OpenAIClient(LLMClient):
 
     def chat(self, messages, tools=None, session_id: str | None = None):
         openai_tools = tools or []
+        messages = _stringify_tool_call_arguments(messages)
         response = self.client.chat.completions.create(
             model=self.model,
             messages=messages,
@@ -323,6 +359,8 @@ class GroqClient(LLMClient):
     def chat(self, messages, tools=None, session_id: str | None = None):
         from log_utils import log_event
         import json as __json
+
+        messages = _stringify_tool_call_arguments(messages)
 
         log_event(session_id, "llm_client.py", "GroqClient.chat", f"Calling Groq model={self.model} with {len(messages)} messages")
 
