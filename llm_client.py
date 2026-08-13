@@ -35,7 +35,7 @@ class LLMClient:
 
 
 # ---------------------------------------------------------------
-# Ollama (local) implementation
+# Ollama (local) implementation - ready for now, needs Ollama running locally with the model(s) you want to use
 # ---------------------------------------------------------------
 class OllamaClient(LLMClient): # Call Point -> 19 (Ollama client called)
     def __init__(self):
@@ -177,44 +177,8 @@ class OpenAIClient(LLMClient):
 
 
 # ---------------------------------------------------------------
-# Gemini implementation - covers BOTH chat and embeddings, since once
-# deployed fully to the cloud there's no local Ollama left to fall back on
-# for RAG embeddings the way there was during local development.
+# GoogleCloud (Gemini) implementation - ready for later, needs GEMINI_API_KEY
 # ---------------------------------------------------------------
-
-# def _sanitize_schema_for_gemini(schema: dict) -> dict:
-#     """
-#     Gemini's function-calling schema does not reliably support JSON Schema's
-#     'anyOf' construct - but every optional MCP tool argument (e.g. int | None
-#     in Python) gets translated by FastMCP into exactly that pattern:
-#     {'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None}.
-#     This recursively collapses that into a plain optional field Gemini can
-#     actually parse, by keeping the first non-null branch's type and dropping
-#     the anyOf/default/title noise.
-#     """
-#     if not isinstance(schema, dict):
-#         return schema
-
-#     result = {}
-#     if "anyOf" in schema:
-#         non_null = [b for b in schema["anyOf"] if b.get("type") != "null"]
-#         if non_null:
-#             result.update(_sanitize_schema_for_gemini(non_null[0]))
-#         else:
-#             result["type"] = "string"  # fallback, should rarely hit
-
-#     else:
-#         for key, value in schema.items():
-#             if key in ("default", "title"):
-#                 continue # Gemini doesn't need these, keep the schema lean
-#             if key == "properties" and isinstance(value, dict):
-#                 result[key] = {k: _sanitize_schema_for_gemini(v) for k, v in value.items()}
-#             else:
-#                 result[key] = value
-
-#     return result
-
-
 class GeminiClient(LLMClient):
     def __init__(self):
         from google import genai
@@ -229,59 +193,6 @@ class GeminiClient(LLMClient):
         self.model = os.getenv("GEMINI_CHAT_MODEL", "gemini-3.6-flash")
         self.embed_model = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
 
-    # def _messages_to_gemini(self, messages):
-    #     """
-    #     Converts our internal flat message-list format (role: system/user/
-    #     assistant/tool) into Gemini's Content-list format, which requires
-    #     real structured Parts for function calls/responses rather than
-    #     plain text - unlike Ollama/OpenAI/Anthropic, which are all fine
-    #     treating tool results as plain string content.
-    #     """
-    #     types = self._types
-    #     system_parts = []
-    #     contents = []
-
-    #     for m in messages:
-    #         role = m.get("role")
-
-    #         if role == "system":
-    #             system_parts.append(m.get("content") or "")
-
-    #         elif role == "user":
-    #             contents.append(
-    #                 types.Content(role="user", parts=[types.Part.from_text(text=m.get("content") or "")])
-    #             )
-
-    #         elif role == "assistant":
-    #             tool_calls = m.get("tool_calls")
-    #             if tool_calls:
-    #                 parts = [
-    #                     types.Part.from_function_call(name=tc["function"]["name"], args=tc["function"]["arguments"])
-    #                     for tc in tool_calls
-    #                 ]
-    #                 contents.append(types.Content(role="model", parts=parts))
-    #             else:
-    #                 contents.append(
-    #                     types.Content(role="model", parts=[types.Part.from_text(text=m.get("content") or "")])
-    #                 )
-
-    #         elif role == "tool":
-    #             # Our tool results are plain strings (str(tool_output)), not
-    #             # guaranteed valid JSON - wrapped in a dict here rather than
-    #             # attempting to parse/eval arbitrary text.
-    #             contents.append(
-    #                 types.Content(
-    #                     role="user",
-    #                     parts=[
-    #                         types.Part.from_function_response(
-    #                             name=m.get("name", "unknown_tool"),
-    #                             response={"result": m.get("content") or ""},
-    #                         )
-    #                     ],
-    #                 )
-    #             )
-
-    #     return "\n".join(p for p in system_parts if p), contents
 
     def chat(self, messages, tools=None, session_id: str | None = None):
         from log_utils import log_event
@@ -400,6 +311,57 @@ class GeminiClient(LLMClient):
         }
 
 
+# ---------------------------------------------------------------
+# GroqCloud (Groq API) implementation - ready for later, needs GROQ_API_KEY
+# ---------------------------------------------------------------
+class GroqClient(LLMClient):
+    def __init__(self):
+        from groq import Groq
+        self.client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+        self.model = os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-120b")
+
+    def chat(self, messages, tools=None, session_id: str | None = None):
+        from log_utils import log_event
+        import json as __json
+
+        log_event(session_id, "llm_client.py", "GroqClient.chat", f"Calling Groq model={self.model} with {len(messages)} messages")
+
+        response = self.client.chat.completions.create(
+            model = self.model,
+            messages = messages,
+            tools = tools if tools else None,
+        )
+
+        msg = response.choices[0].message
+        tool_calls = []
+        for tc in (msg.tool_calls or []):
+            tool_calls.append(
+                {
+                    "name": tc.function.name,
+                    "arguments": __json.loads(tc.function.arguments),
+                    "id": tc.id,
+                }
+            )
+
+        # Cache-hit visibility: Groq reports how many prompt tokens were
+        # served from cache (billed at 50% off) via usage details. Logging
+        # this lets you actually SEE the caching working, rather than
+        # trusting it blindly.
+        cached = getattr(getattr(response.usage, "prompt_tokens_details",None), "cached_tokens", None)
+        if cached:
+            log_event(session_id, "llm_client.py", "GroqClient.chat", f"Cache hit: {cached} prompt tokens served from cache (50% discount)")
+
+        log_event(session_id, "llm_client.py", "GroqClient.chat", f"Groq responded with {len(tool_calls)} tool call(s)")
+        return {"content": msg.content, "tool_calls": tool_calls}
+
+    def embed(self, text: str) -> list[float]:
+        raise NotImplementedError(
+            "Groq does not offer an embeddings endpoint - keep using Ollama's "
+            "nomic-embed-text (or Gemini's embed_content) for RAG embeddings "
+            "even when chat is routed through Groq."
+        )
+
+
 
 def get_llm_client() -> LLMClient: # Call Point -> 18 Fixing which client to call, Since we are using Ollama, so it returns OllamaClient()
     if LLM_PROVIDER == "ollama":
@@ -410,4 +372,6 @@ def get_llm_client() -> LLMClient: # Call Point -> 18 Fixing which client to cal
         return OpenAIClient()
     elif LLM_PROVIDER == "gemini":
         return GeminiClient()
+    elif LLM_PROVIDER == "groq":
+        return GroqClient()
     raise ValueError(f"Unknown LLM_PROVIDER: {LLM_PROVIDER}")
