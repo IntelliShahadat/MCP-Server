@@ -1,3 +1,4 @@
+# agent.py
 import json
 import sys
 from datetime import date
@@ -36,6 +37,7 @@ HR_ONLY_TOOL_NAMES = {
     "get_employee_info_for_hr",
     "get_team_leave_requests_for_hr",
     "get_employee_attendance_for_hr",
+    "get_employee_leave_balance_for_hr",
 }
 
 
@@ -130,7 +132,7 @@ async def run_chat(
     available_mcp_tools = [t for t in tool_list_result.tools if t.name in allowed_names]
     tools = [_mcp_tool_to_ollama_schema(t) for t in available_mcp_tools]
 
-    log_event(session_id, "agent.py", "run_chat", f"Starting agent loop, role={role}, {len(tools)} MCP tools available")
+    log_event(session_id, "agent.py", "run_chat", f"Starting agent loop, for role = {role}, Total = {len(tools)} MCP tools available")
 
     for iteration in range(MAX_TOOL_ITERATIONS):
         log_event(session_id, "agent.py", "run_chat", f"Iteration {iteration + 1}: calling LLM")
@@ -175,7 +177,7 @@ async def run_chat(
         )
 
         for call in result["tool_calls"]:
-            log_event(session_id, "agent.py", "run_chat", f"LLM requested MCP tool: {call['name']}({call['arguments']}) [id={call['id']}]")
+            log_event(session_id, "agent.py", "run_chat", f"LLM REQUESTED MCP TOOL = {call['name']}({call['arguments']}) [id={call['id']}]")
 
             tool_args = dict(call["arguments"])
             tool_args["token"] = token
@@ -198,4 +200,4 @@ async def run_chat(
             )
 
     log_event(session_id, "agent.py", "run_chat", "Max tool iterations reached without a final answer", level="WARN")
-    return "I looked into that but couldn't finish putting together an answer. Could you rephrase your question?"
+    return "I looked into that but couldn't finish putting together an answer. Could you rephrase your question please ?"

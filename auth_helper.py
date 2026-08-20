@@ -1,3 +1,5 @@
+# auth_helper.py
+
 import os
 from fastapi import Header, HTTPException
 from jose import jwt, JWTError

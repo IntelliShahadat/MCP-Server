@@ -1,3 +1,5 @@
+# llm_client.py
+
 """
 LLM abstraction layer.
 
@@ -88,7 +90,7 @@ class OllamaClient(LLMClient): # Call Point -> 19 (Ollama client called)
        ## print("Whole Message:\n\n",messages,"\n")
        ## print("Whole Tools:\n\n",tools,"\n")
 
-        messages = _stringify_tool_call_arguments(messages)
+        # messages = _stringify_tool_call_arguments(messages) Ollama Requires Dictionary Type Arguments, so we are not stringifying the arguments for Ollama
         response = self.client.chat( model=self.chat_model, messages=messages, tools=tools or [],) # Call Point -> 21 (Calling Specified Ollama Model to pick appropriate tool among all tools)
 
        ## print("LLM Response:\n\n",response,"\n")

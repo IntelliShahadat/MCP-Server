@@ -1,3 +1,4 @@
+# log_utils.py
 """
 The MCP server doesn't own the logs/ folder - the API server does. So every
 log call here is a small HTTP POST to the API server's /logs endpoint.

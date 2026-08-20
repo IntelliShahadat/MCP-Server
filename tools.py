@@ -1,3 +1,5 @@
+# tools.py
+
 """
 Tool functions callable by the AI. Every tool that touches employee data
 forwards the caller's own JWT to the API server, so the API server's existing
@@ -15,6 +17,7 @@ from dotenv import load_dotenv
 from rag.retriever import search_hr_policies
 from log_utils import log_event
 
+
 load_dotenv()
 
 API_SERVER_URL = os.getenv("API_SERVER_URL", "http://127.0.0.1:8000")
@@ -25,6 +28,24 @@ def _auth_headers(token: str, session_id: str | None) -> dict:
     if session_id:
         headers["X-Session-Id"] = session_id
     return headers
+
+def _to_int_or_none(value):
+    """
+    LLMs sometimes send placeholder words instead of real numbers (e.g.
+    "current" instead of an actual month number) even when the tool schema
+    says integer. Never trust this blindly - coerce cleanly or drop it,
+    so a bad guess becomes 'use the default' instead of a 422 error.
+    """
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None  # e.g. "current", "this year" - fall back to server default
+    return None
 
 
 def get_leave_balance(token: str, session_id: str | None = None, year: int | None = None) -> dict:
@@ -89,7 +110,6 @@ def get_employee_info_for_hr(token: str, employee_id: int, session_id: str | Non
     if r.status_code == 403:
         return {"error": "Not authorized to view this employee's data."}
     r.raise_for_status()
-
     return r.json()
 
 
@@ -114,142 +134,148 @@ def get_employee_attendance_for_hr(
     return get_attendance_summary(token=token,session_id=session_id,employee_id=employee_id,month=month,year=year)
 
 
-def _to_int_or_none(value):
-    if value is None:
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value,str):
-        try:
-            return int(value.strip())
-        except ValueError:
-            return None # e.g. "current", "this year" - fall back to server default
-    return None
+
+def get_employee_leave_balance_for_hr(
+    token: str,
+    employee_id: int,
+    session_id: str | None = None,
+    year: int | None = None,
+) -> dict:
+    log_event(session_id, "tools.py", "get_employee_leave_balance_for_hr", f"Calling API server for employee_id={employee_id}, year={year}")
+    params = {"employee_id": employee_id}
+    if year:
+        params["year"] = year
+    r = httpx.get(f"{API_SERVER_URL}/leave/balance", headers=_auth_headers(token, session_id), params=params)
+    if r.status_code == 403:
+        return {"error": "Not authorized to view this employee's leave balance."}
+    r.raise_for_status()
+    return r.json()
 
 
-# ---------------------------------------------------------------
-# Tool schema (OpenAI/Ollama function-calling format).
-# Every employee gets the first 5 tools; HR additionally gets the last 2
-# (the agent decides which set to offer based on the caller's role - see agent.py)
-# ---------------------------------------------------------------
-EMPLOYEE_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_leave_balance",
-            "description": "Get the logged-in employee's leave balance (casual/sick/earned/unpaid) for a given year.",
-            "parameters": {
-                "type": "object",
-                "properties": {"year": {"type": "integer", "description": "e.g. 2026"}},
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_leave_requests",
-            "description": "Get the logged-in employee's leave request history and their status (pending/approved/rejected).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "status": {"type": "string", "enum": ["pending", "approved", "rejected"]}
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_attendance_summary",
-            "description": "Get the logged-in employee's attendance summary (present/absent/half day counts) for a given month/year. Omit month/year entirely if the user means the current month - do not guess or pass placeholder text.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "month": {"type": "integer", "description": "1-12. Omit if asking about the current month."},
-                    "year": {"type": "integer", "description": "e.g. 2026.  Omit if asking about the current year."},
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_upcoming_holidays",
-            "description": "Get the list of upcoming company holidays.",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_hr_policy",
-            "description": "Search the company's HR policy documents (leave policy, code of conduct, benefits, etc.) to answer policy questions.",
-            "parameters": {
-                "type": "object",
-                "properties": {"query": {"type": "string", "description": "The policy question to search for"}},
-                "required": ["query"],
-            },
-        },
-    },
-]
 
-HR_ONLY_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_employee_info_for_hr",
-            "description": "HR only: look up any employee's profile information by employee_id.",
-            "parameters": {
-                "type": "object",
-                "properties": {"employee_id": {"type": "integer"}},
-                "required": ["employee_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_team_leave_requests_for_hr",
-            "description": "HR only: get any employee's leave requests by employee_id, optionally filtered by status.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "employee_id": {"type": "integer"},
-                    "status": {"type": "string", "enum": ["pending", "approved", "rejected"]},
-                },
-                "required": ["employee_id"],
-            },
-        },
-    },
+# # ---------------------------------------------------------------
+# # Tool schema (OpenAI/Ollama function-calling format).
+# # Every employee gets the first 5 tools; HR additionally gets the last 2
+# # (the agent decides which set to offer based on the caller's role - see agent.py)
+# # ---------------------------------------------------------------
+# EMPLOYEE_TOOLS = [
+#     {
+#         "type": "function",
+#         "function": {
+#             "name": "get_leave_balance",
+#             "description": "Get the logged-in employee's leave balance (casual/sick/earned/unpaid) for a given year.",
+#             "parameters": {
+#                 "type": "object",
+#                 "properties": {"year": {"type": "integer", "description": "e.g. 2026"}},
+#             },
+#         },
+#     },
+#     {
+#         "type": "function",
+#         "function": {
+#             "name": "get_leave_requests",
+#             "description": "Get the logged-in employee's leave request history and their status (pending/approved/rejected).",
+#             "parameters": {
+#                 "type": "object",
+#                 "properties": {
+#                     "status": {"type": "string", "enum": ["pending", "approved", "rejected"]}
+#                 },
+#             },
+#         },
+#     },
+#     {
+#         "type": "function",
+#         "function": {
+#             "name": "get_attendance_summary",
+#             "description": "Get the logged-in employee's attendance summary (present/absent/half day counts) for a given month/year. Omit month/year entirely if the user means the current month - do not guess or pass placeholder text.",
+#             "parameters": {
+#                 "type": "object",
+#                 "properties": {
+#                     "month": {"type": "integer", "description": "1-12. Omit if asking about the current month."},
+#                     "year": {"type": "integer", "description": "e.g. 2026.  Omit if asking about the current year."},
+#                 },
+#             },
+#         },
+#     },
+#     {
+#         "type": "function",
+#         "function": {
+#             "name": "get_upcoming_holidays",
+#             "description": "Get the list of upcoming company holidays.",
+#             "parameters": {"type": "object", "properties": {}},
+#         },
+#     },
+#     {
+#         "type": "function",
+#         "function": {
+#             "name": "search_hr_policy",
+#             "description": "Search the company's HR policy documents (leave policy, code of conduct, benefits, etc.) to answer policy questions.",
+#             "parameters": {
+#                 "type": "object",
+#                 "properties": {"query": {"type": "string", "description": "The policy question to search for"}},
+#                 "required": ["query"],
+#             },
+#         },
+#     },
+# ]
 
-    {
-        "type": "function",
-        "function":{
-            "name": "get_employee_attendance_for_hr",
-            "description": "Hr only: get any employee's attendance summary by employee_id, for a given month/year. Omit month/year for the current month.",
-            "parameters":{
-                "type": "object",
-                "properties": {
-                    "employee_id": {"type":"integer"},
-                    "month": {"type": "integer", "description": "1-12. Omit if asking about the current month."},
-                    "year": {"type": "integer", "description": "e.g. 2026. Omit if asking about the current year."},
-                },
-                "required":["employee_id"]
-            },
+# HR_ONLY_TOOLS = [
+#     {
+#         "type": "function",
+#         "function": {
+#             "name": "get_employee_info_for_hr",
+#             "description": "HR only: look up any employee's profile information by employee_id.",
+#             "parameters": {
+#                 "type": "object",
+#                 "properties": {"employee_id": {"type": "integer"}},
+#                 "required": ["employee_id"],
+#             },
+#         },
+#     },
+#     {
+#         "type": "function",
+#         "function": {
+#             "name": "get_team_leave_requests_for_hr",
+#             "description": "HR only: get any employee's leave requests by employee_id, optionally filtered by status.",
+#             "parameters": {
+#                 "type": "object",
+#                 "properties": {
+#                     "employee_id": {"type": "integer"},
+#                     "status": {"type": "string", "enum": ["pending", "approved", "rejected"]},
+#                 },
+#                 "required": ["employee_id"],
+#             },
+#         },
+#     },
 
-        },
+#     {
+#         "type": "function",
+#         "function":{
+#             "name": "get_employee_attendance_for_hr",
+#             "description": "Hr only: get any employee's attendance summary by employee_id, for a given month/year. Omit month/year for the current month.",
+#             "parameters":{
+#                 "type": "object",
+#                 "properties": {
+#                     "employee_id": {"type":"integer"},
+#                     "month": {"type": "integer", "description": "1-12. Omit if asking about the current month."},
+#                     "year": {"type": "integer", "description": "e.g. 2026. Omit if asking about the current year."},
+#                 },
+#                 "required":["employee_id"]
+#             },
 
-    },
+#         },
 
-]
+#     },
 
-TOOL_REGISTRY = { # Call Point -> 24 (List of methods to work as tools for MCP server. Suppose called for "get_employee_info_for_hr")
-    "get_leave_balance": get_leave_balance,
-    "get_leave_requests": get_leave_requests,
-    "get_attendance_summary": get_attendance_summary,
-    "get_upcoming_holidays": get_upcoming_holidays,
-    "search_hr_policy": search_hr_policy,
-    "get_employee_info_for_hr": get_employee_info_for_hr, # Call Point -> 25 (This method will execute now, since this tool is requested)
-    "get_team_leave_requests_for_hr": get_team_leave_requests_for_hr,
-    "get_employee_attendance_for_hr" : get_employee_attendance_for_hr,
-}
+# ]
+
+# TOOL_REGISTRY = { # Call Point -> 24 (List of methods to work as tools for MCP server. Suppose called for "get_employee_info_for_hr")
+#     "get_leave_balance": get_leave_balance,
+#     "get_leave_requests": get_leave_requests,
+#     "get_attendance_summary": get_attendance_summary,
+#     "get_upcoming_holidays": get_upcoming_holidays,
+#     "search_hr_policy": search_hr_policy,
+#     "get_employee_info_for_hr": get_employee_info_for_hr, # Call Point -> 25 (This method will execute now, since this tool is requested)
+#     "get_team_leave_requests_for_hr": get_team_leave_requests_for_hr,
+#     "get_employee_attendance_for_hr" : get_employee_attendance_for_hr,
+# }
